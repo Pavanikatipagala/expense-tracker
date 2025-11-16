@@ -1,0 +1,275 @@
+<!--
+Expense Tracker - Basic Version + In-Browser Unit Tests
+File: index.html (single-file web app)
+
+What's included:
+1) Basic expense tracker UI: add, edit, delete transactions, monthly total.
+2) Persistent storage via localStorage.
+3) Simple input validation.
+4) In-browser unit tests (Mocha + Chai) for total calculation and validation.
+
+How to use:
+- Save this file as `index.html` and open it in a browser.
+- Use the 'App' tab to add/edit/delete transactions.
+- Use the 'Tests' tab to run unit tests.
+
+Git instructions (quick):
+- git init; git add index.html; git commit -m "feat: basic expense tracker with tests";
+- create repo on GitHub, add remote, git push -u origin main
+
+Next steps we'll do after you confirm this works locally:
+- Step 2: Add categories + Chart.js visualization (monthly breakdown donut/bar)
+- Step 3: Add automated unit tests via CI (GitHub Actions) and more edge-case tests
+- Step 4: Deploy to GitHub Pages and document the workflow
+
+-->
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Expense Tracker - Basic</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/mocha/10.2.0/mocha.min.css" integrity="" crossorigin="anonymous" />
+  <style>
+    :root{font-family:Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial;}
+    body{max-width:1000px;margin:24px auto;padding:16px}
+    header{display:flex;gap:16px;align-items:center}
+    h1{margin:0;font-size:1.4rem}
+    .tabs{margin-top:12px}
+    .tab-btn{padding:8px 12px;border-radius:6px;border:1px solid #ddd;background:#f7f7f7;cursor:pointer;margin-right:6px}
+    .active{background:#e6f0ff}
+    .card{border:1px solid #eee;padding:12px;border-radius:8px;margin-top:12px}
+    form{display:flex;gap:8px;flex-wrap:wrap}
+    input, select{padding:8px;border:1px solid #ccc;border-radius:6px}
+    table{width:100%;border-collapse:collapse;margin-top:12px}
+    th,td{padding:8px;border-bottom:1px solid #eee;text-align:left}
+    .right{text-align:right}
+    .muted{color:#666;font-size:0.9rem}
+    .actions button{margin-right:6px}
+    .total{font-weight:700;font-size:1.1rem}
+    .error{color:#b00020}
+    /* small responsive */
+    @media(max-width:600px){form{flex-direction:column}}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Expense Tracker — Basic</h1>
+    <div class="muted">(Demo with in-browser unit tests)</div>
+  </header>
+
+  <div class="tabs">
+    <button id="tabApp" class="tab-btn active">App</button>
+    <button id="tabTests" class="tab-btn">Tests</button>
+  </div>
+
+  <section id="appSection" class="card">
+    <form id="txForm">
+      <input id="desc" placeholder="Description (e.g. Coffee)" required />
+      <input id="amount" placeholder="Amount (positive number)" required />
+      <input id="date" type="date" required />
+      <button type="submit">Add</button>
+      <div id="formError" class="error" aria-live="polite"></div>
+    </form>
+
+    <div id="summary" class="card" style="margin-top:12px">
+      <div class="right total">Total this month: ₹<span id="monthlyTotal">0.00</span></div>
+    </div>
+
+    <div id="list" class="card">
+      <table>
+        <thead>
+          <tr><th>Description</th><th>Date</th><th>Amount (₹)</th><th>Actions</th></tr>
+        </thead>
+        <tbody id="txTableBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="testsSection" class="card" style="display:none">
+    <div id="mocha"></div>
+  </section>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mocha/10.2.0/mocha.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/chai/4.3.7/chai.min.js"></script>
+  <script>
+    // App logic
+    const STORAGE_KEY = 'expense-tracker-demo-v1';
+
+    function loadTransactions(){
+      try{
+        const raw = localStorage.getItem(STORAGE_KEY);
+        return raw? JSON.parse(raw) : [];
+      }catch(e){
+        console.error('Failed to load', e);
+        return [];
+      }
+    }
+
+    function saveTransactions(tx){
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(tx));
+    }
+
+    function validateInput({desc, amount, date}){
+      const errors = [];
+      if(!desc || typeof desc !== 'string' || desc.trim().length < 1) errors.push('Description required');
+      const num = Number(amount);
+      if(Number.isNaN(num) || num <= 0) errors.push('Amount must be a positive number');
+      if(!date || isNaN(new Date(date).getTime())) errors.push('Valid date required');
+      return {ok: errors.length===0, errors};
+    }
+
+    function calculateMonthlyTotal(transactions, year, month){
+      // month: 0-11
+      return transactions
+        .filter(t => {
+          const d = new Date(t.date);
+          return d.getFullYear() === year && d.getMonth() === month;
+        })
+        .reduce((s,t) => s + Number(t.amount), 0);
+    }
+
+    // UI
+    const form = document.getElementById('txForm');
+    const descInput = document.getElementById('desc');
+    const amountInput = document.getElementById('amount');
+    const dateInput = document.getElementById('date');
+    const txTableBody = document.getElementById('txTableBody');
+    const monthlyTotalEl = document.getElementById('monthlyTotal');
+    const formError = document.getElementById('formError');
+
+    let transactions = loadTransactions();
+    let editingId = null;
+
+    function render(){
+      txTableBody.innerHTML = '';
+      transactions.sort((a,b)=> new Date(b.date)-new Date(a.date));
+      for(const t of transactions){
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td>${escapeHtml(t.desc)}</td>
+          <td>${new Date(t.date).toLocaleDateString()}</td>
+          <td>₹${Number(t.amount).toFixed(2)}</td>
+          <td class="actions">
+            <button data-id="${t.id}" class="editBtn">Edit</button>
+            <button data-id="${t.id}" class="delBtn">Delete</button>
+          </td>
+        `;
+        txTableBody.appendChild(tr);
+      }
+
+      // monthly total for current month
+      const now = new Date();
+      const total = calculateMonthlyTotal(transactions, now.getFullYear(), now.getMonth());
+      monthlyTotalEl.textContent = Number(total).toFixed(2);
+    }
+
+    function escapeHtml(text){
+      return text.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+    }
+
+    form.addEventListener('submit', (e)=>{
+      e.preventDefault();
+      formError.textContent = '';
+      const payload = {desc: descInput.value.trim(), amount: amountInput.value.trim(), date: dateInput.value};
+      const v = validateInput(payload);
+      if(!v.ok){ formError.textContent = v.errors.join('; '); return; }
+
+      if(editingId){
+        // update
+        transactions = transactions.map(t => t.id===editingId ? {...t, desc: payload.desc, amount: Number(payload.amount), date: payload.date} : t);
+        editingId = null;
+      } else {
+        transactions.push({id: cryptoRandomId(), desc: payload.desc, amount: Number(payload.amount), date: payload.date});
+      }
+      saveTransactions(transactions);
+      form.reset();
+      render();
+    });
+
+    txTableBody.addEventListener('click', (e)=>{
+      if(e.target.classList.contains('delBtn')){
+        const id = e.target.dataset.id;
+        transactions = transactions.filter(t => t.id !== id);
+        saveTransactions(transactions);
+        render();
+      } else if(e.target.classList.contains('editBtn')){
+        const id = e.target.dataset.id;
+        const tx = transactions.find(t => t.id===id);
+        if(!tx) return;
+        descInput.value = tx.desc; amountInput.value = tx.amount; dateInput.value = tx.date;
+        editingId = id;
+      }
+    });
+
+    function cryptoRandomId(){
+      // small helper to create an id
+      return (Date.now().toString(36) + Math.random().toString(36).slice(2,8));
+    }
+
+    // initial render
+    render();
+
+    // --- Tabs ---
+    const tabApp = document.getElementById('tabApp');
+    const tabTests = document.getElementById('tabTests');
+    const appSection = document.getElementById('appSection');
+    const testsSection = document.getElementById('testsSection');
+
+    tabApp.onclick = ()=>{ tabApp.classList.add('active'); tabTests.classList.remove('active'); appSection.style.display='block'; testsSection.style.display='none'; }
+    tabTests.onclick = ()=>{ tabTests.classList.add('active'); tabApp.classList.remove('active'); appSection.style.display='none'; testsSection.style.display='block'; runTests(); }
+
+    // --------------------
+    // In-browser unit tests (Mocha + Chai)
+    // --------------------
+    mocha.setup('bdd');
+    const assert = chai.assert;
+
+    // We'll expose a small API for tests
+    window.__TEST__ = {
+      calculateMonthlyTotal,
+      validateInput,
+      cryptoRandomId,
+    };
+
+    function runTests(){
+      // define tests only once
+      if(window.__testsDefined) { mocha.run(); return; }
+      window.__testsDefined = true;
+
+      describe('Expense Tracker - core functions', function(){
+        it('calculateMonthlyTotal should sum only transactions in the given month', function(){
+          const txs = [
+            {date:'2025-11-01', amount:100},
+            {date:'2025-11-15', amount:200},
+            {date:'2025-10-30', amount:50}
+          ];
+          const total = calculateMonthlyTotal(txs, 2025, 10); // Nov = month 10 (0-indexed)
+          assert.strictEqual(total, 300);
+        });
+
+        it('validateInput should reject empty description', function(){
+          const v = validateInput({desc:'', amount:'10', date:'2025-11-10'});
+          assert.isFalse(v.ok);
+          assert.include(v.errors.join(' '), 'Description required');
+        });
+
+        it('validateInput should reject non-positive amount', function(){
+          const v = validateInput({desc:'x', amount:'0', date:'2025-11-10'});
+          assert.isFalse(v.ok);
+          assert.include(v.errors.join(' '), 'Amount must be a positive number');
+        });
+
+        it('validateInput should accept valid inputs', function(){
+          const v = validateInput({desc:'Tea', amount:'15', date:'2025-11-10'});
+          assert.isTrue(v.ok);
+        });
+      });
+
+      mocha.run();
+    }
+
+  </script>
+</body>
+</html>
